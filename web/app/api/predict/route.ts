@@ -3,7 +3,7 @@ import { GoogleGenAI } from "@google/genai";
 
 async function verifyFirebaseToken(authHeader: string | null): Promise<boolean> {
   const firebaseKey = process.env.NEXT_PUBLIC_FIREBASE_API_KEY;
-  if (!firebaseKey) return true;
+  if (!firebaseKey) return false;
   if (!authHeader?.startsWith("Bearer ")) return false;
 
   const idToken = authHeader.slice(7).trim();
@@ -26,8 +26,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
 
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey || apiKey === "your_gemini_api_key") {
     return NextResponse.json(
       { error: "GEMINI_API_KEY is not configured on the server." },
       { status: 500 }
@@ -57,6 +57,7 @@ export async function POST(request: Request) {
     "2) Irrigation & water tank status",
     "3) Actionable advice for the farmer",
     "",
+    "Note: `light` is the HW-837 UV sensor analog voltage in mV (0-3300 mV).",
     `Configured Limits: ${JSON.stringify(body.limits ?? {})}`,
     `Latest Reading: ${JSON.stringify(body.latest ?? {})}`,
     `Recent History (${history.length} points): ${JSON.stringify(history)}`,

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import httpx
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from google import genai
 from pydantic import BaseModel, Field, model_validator
@@ -95,6 +95,10 @@ class AuthIn(BaseModel):
     password: str = Field(min_length=6)
 
 
+class RefreshIn(BaseModel):
+    refreshToken: str = Field(min_length=1)
+
+
 class TelemetryIn(BaseModel):
     temp: float = Field(ge=-40, le=100)
     humidity: float = Field(ge=0, le=100)
@@ -157,13 +161,11 @@ def compute_pump_decision(
     }
 
 
-def _extract_token(authorization: str | None, query_token: str | None = None) -> str:
+def _extract_token(authorization: str | None) -> str:
     if authorization and authorization.startswith("Bearer "):
         token = authorization[7:].strip()
         if token:
             return token
-    if query_token and query_token.strip():
-        return query_token.strip()
     raise HTTPException(status_code=401, detail="Missing Firebase auth token.")
 
 
@@ -272,7 +274,13 @@ async def auth_login(payload: AuthIn):
         detail = resp.json().get("error", {}).get("message", "Authentication failed.")
         raise HTTPException(status_code=401, detail=detail)
     data = resp.json()
-    return {"idToken": data["idToken"], "email": data["email"], "localId": data["localId"]}
+    return {
+        "idToken": data["idToken"],
+        "refreshToken": data.get("refreshToken", ""),
+        "expiresIn": int(data.get("expiresIn", 3600)),
+        "email": data["email"],
+        "localId": data["localId"],
+    }
 
 
 @app.post("/api/auth/signup")
@@ -287,7 +295,31 @@ async def auth_signup(payload: AuthIn):
         detail = resp.json().get("error", {}).get("message", "Sign up failed.")
         raise HTTPException(status_code=400, detail=detail)
     data = resp.json()
-    return {"idToken": data["idToken"], "email": data["email"], "localId": data["localId"]}
+    return {
+        "idToken": data["idToken"],
+        "refreshToken": data.get("refreshToken", ""),
+        "expiresIn": int(data.get("expiresIn", 3600)),
+        "email": data["email"],
+        "localId": data["localId"],
+    }
+
+
+@app.post("/api/auth/refresh")
+async def auth_refresh(payload: RefreshIn):
+    api_key, _, _ = _fb_cfg()
+    async with _http_client() as client:
+        resp = await client.post(
+            f"https://securetoken.googleapis.com/v1/token?key={api_key}",
+            data={"grant_type": "refresh_token", "refresh_token": payload.refreshToken},
+        )
+    if not resp.is_success:
+        raise HTTPException(status_code=401, detail="Session refresh failed.")
+    data = resp.json()
+    return {
+        "idToken": data["id_token"],
+        "refreshToken": data.get("refresh_token", payload.refreshToken),
+        "expiresIn": int(data.get("expires_in", 3600)),
+    }
 
 
 @app.get("/api/state")
@@ -371,11 +403,8 @@ async def put_control(payload: ControlIn, authorization: str | None = Header(def
 
 
 @app.get("/api/export.csv")
-async def export_csv(
-    authorization: str | None = Header(default=None),
-    token: str | None = Query(default=None),
-):
-    id_token = _extract_token(authorization, token)
+async def export_csv(authorization: str | None = Header(default=None)):
+    id_token = _extract_token(authorization)
     _, project_id, database_id = _fb_cfg()
     base = _fs_base_url(project_id, database_id)
     async with _http_client() as client:
@@ -384,7 +413,7 @@ async def export_csv(
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
-        ["ts_ms", "temp_c", "humidity_pct", "pressure_hpa", "light_lux", "soil_moisture_pct", "tank_pct"]
+        ["ts_ms", "temp_c", "humidity_pct", "pressure_hpa", "uv_mv", "soil_moisture_pct", "tank_pct"]
     )
     for r in rows:
         writer.writerow(
@@ -419,6 +448,7 @@ async def predict_climate(authorization: str | None = Header(default=None)):
             "1) Short-term micro-climate trend",
             "2) Irrigation & water tank status",
             "3) Actionable advice for the farmer",
+            "Note: `light` is the HW-837 UV sensor analog voltage in mV (0-3300 mV).",
             f"Configured Limits: {json.dumps(state['limits'])}",
             f"Latest Reading: {json.dumps(state['latest'])}",
             f"Recent History ({len(state['history'][-30:])} points): {json.dumps(state['history'][-30:])}",

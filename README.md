@@ -8,9 +8,10 @@
 
 ### Quick Breadboard Wiring Checklist
 1. **Power Rails (`Breadboard` + `USB Cable`):** Plug the `ESP32` into the breadboard and connect `ESP32 3V3` → `+3.3V` rail, `ESP32 5V/VIN` → `+5V` rail, and `ESP32 GND` → `Common GND` rail.
-2. **I²C Sensors (`BMP280` + `BH1750`):** Connect both sensors' `VCC` → `3.3V`, `GND` → `GND`, `SDA` → `GPIO 21`, and `SCL` → `GPIO 22`.
-3. **Environmental & Soil Sensors:**
+2. **I²C Pressure Sensor (`BMP280`):** Connect `VCC` → `3.3V`, `GND` → `GND`, `SDA` → `GPIO 21`, and `SCL` → `GPIO 22`.
+3. **Environmental, UV & Soil Sensors:**
    - `DHT11`: `VCC` → `3.3V`, `GND` → `GND`, `DATA` → `GPIO 4`
+   - `HW-837 UV Sensor (GUVA-S12SD)`: `VCC` → `3.3V`, `GND` → `GND`, `SIO / OUT` → `GPIO 35` (ADC1, mV)
    - `Soil Moisture Sensor`: `VCC` → `3.3V`, `GND` → `GND`, `AO/SIG` → `GPIO 34`
 4. **Water Level (`HC-SR04 Ultrasonic`):** `VCC` → `5V`, `GND` → `GND`, `TRIG` → `GPIO 5`, and `ECHO` → `1kΩ` resistor → `GPIO 18` (with a `2kΩ` resistor from `GPIO 18` to `GND` to drop `5V` safely to `3.3V`).
 5. **Buzzer & Auto Irrigation (`Relay + Pump + Tubing`):**
@@ -35,13 +36,13 @@ flowchart LR
     ESP -->|"5V / VIN"| V5
     ESP -->|"GND"| GND
 
-    subgraph I2C["I2C Sensors (3.3V)"]
+    subgraph I2C["I2C Sensor (3.3V)"]
         BMP["BMP280 Barometric Pressure"]
-        BH["BH1750 Light Sensor"]
     end
 
     subgraph IO["Digital & Analog Sensors"]
         DHT["DHT11 Temp & Humidity"]
+        UV["HW-837 UV Sensor (mV)"]
         SOIL["Soil Moisture Sensor"]
         US["HC-SR04 Ultrasonic Sensor"]
     end
@@ -60,6 +61,10 @@ flowchart LR
     V33 -->|"VCC"| DHT
     GND -->|"GND"| DHT
     DHT -->|"DATA -> GPIO 4"| ESP
+
+    V33 -->|"VCC"| UV
+    GND -->|"GND"| UV
+    UV -->|"SIO -> GPIO 35"| ESP
 
     V33 -->|"VCC"| SOIL
     GND -->|"GND"| SOIL
@@ -86,7 +91,7 @@ flowchart LR
 | **ESP32 Development Board** | 1 | Main Controller | Powered/programmed via `USB Cable` | Processes sensor data & controls system |
 | **DHT11 Temp & Humidity Sensor** | 1 | `GPIO 4` (DATA) | `3.3V`, `GND` | Measures temperature & relative humidity |
 | **BMP280 Barometric Pressure Sensor** | 1 | `GPIO 21` (SDA), `GPIO 22` (SCL) | `3.3V`, `GND` (I²C) | Measures atmospheric pressure |
-| **BH1750 Light Sensor** | 1 | `GPIO 21` (SDA), `GPIO 22` (SCL) | `3.3V`, `GND` (I²C) | Measures ambient light intensity |
+| **HW-837 UV Sensor (GUVA-S12SD)** | 1 | `GPIO 35` (SIO / OUT) | `3.3V`, `GND` (ADC1) | Measures UV intensity (mV) |
 | **Soil Moisture Sensor** | 1 | `GPIO 34` (AO / SIG) | `3.3V`, `GND` (ADC1) | Measures soil moisture condition |
 | **HC-SR04 Ultrasonic Sensor** | 1 | `GPIO 5` (TRIG), `GPIO 18` (ECHO) | `5V`, `GND` (`1kΩ+2kΩ` divider on `ECHO`) | Measures distance for water level monitoring |
 | **3.3V Active Buzzer** | 1 | `GPIO 25` (+) | `GND` (-) | Provides alerts/warnings |

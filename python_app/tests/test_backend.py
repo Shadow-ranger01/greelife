@@ -56,6 +56,12 @@ class FakeFirestoreTransport:
             self.history.append(body)
             return httpx.Response(200, json=body)
 
+        if "securetoken.googleapis.com/v1/token" in url and request.method == "POST":
+            return httpx.Response(
+                200,
+                json={"id_token": "new-id-token", "refresh_token": "new-refresh-token", "expires_in": "3600"},
+            )
+
         return httpx.Response(404)
 
 
@@ -122,9 +128,15 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(len(state["history"]), 1)
         self.assertEqual(state["latest"]["soilMoisture"], 30)
 
-        csv_resp = self.client.get("/api/export.csv?token=fake-id-token")
+        self.assertEqual(self.client.get("/api/export.csv?token=fake-id-token").status_code, 401)
+        csv_resp = self.client.get("/api/export.csv", headers=self.headers)
         self.assertEqual(csv_resp.status_code, 200)
+        self.assertIn("uv_mv", csv_resp.text)
         self.assertIn("1764060000000,29.4,68.0,1009.2,420.0,30.0,75.0", csv_resp.text)
+
+        refresh_resp = self.client.post("/api/auth/refresh", json={"refreshToken": "old-refresh"})
+        self.assertEqual(refresh_resp.status_code, 200)
+        self.assertEqual(refresh_resp.json()["idToken"], "new-id-token")
 
     def test_predict_requires_gemini_key(self) -> None:
         resp = self.client.post("/api/predict", headers=self.headers)

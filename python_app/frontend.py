@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import time
 from datetime import datetime
+from pathlib import Path
 
 import flet as ft
 import flet.canvas as cv
@@ -234,7 +236,13 @@ async def main(page: ft.Page) -> None:
     page.padding = 20
     page.scroll = ft.ScrollMode.AUTO
 
-    session: dict = {"token": None, "email": None, "is_signup": False}
+    session: dict = {
+        "token": None,
+        "refresh_token": None,
+        "expires_at": 0.0,
+        "email": None,
+        "is_signup": False,
+    }
     state_cache: dict = {}
     chart_type = "line"
     running = True
@@ -356,6 +364,30 @@ async def main(page: ft.Page) -> None:
     def auth_headers() -> dict[str, str]:
         return {"Authorization": f"Bearer {session['token']}"}
 
+    async def ensure_fresh_token(force: bool = False) -> bool:
+        if not session.get("token"):
+            return False
+        if not force and time.time() < session.get("expires_at", 0.0) - 60:
+            return True
+        refresh_tok = session.get("refresh_token")
+        if not refresh_tok:
+            return not force
+        try:
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(
+                    f"{API_BASE_URL}/api/auth/refresh",
+                    json={"refreshToken": refresh_tok},
+                )
+            if resp.status_code == 200:
+                data = resp.json()
+                session["token"] = data["idToken"]
+                session["refresh_token"] = data.get("refreshToken", refresh_tok)
+                session["expires_at"] = time.time() + int(data.get("expiresIn", 3600))
+                return True
+        except Exception:
+            return False
+        return False
+
     def render_state(data: dict) -> None:
         state_cache.clear()
         state_cache.update(data)
@@ -372,7 +404,7 @@ async def main(page: ft.Page) -> None:
             val_temp.value = f"{latest['temp']:.1f} °C"
             val_hum.value = f"{latest['humidity']:.0f} %"
             val_pres.value = f"{latest['pressure']:.0f} hPa"
-            val_light.value = f"{latest['light']:.0f} lx"
+            val_light.value = f"{latest['light']:.0f} mV"
             val_soil.value = f"{latest['soilMoisture']:.0f} %"
             val_tank.value = f"{latest['tankPercent']:.0f} %"
         else:
@@ -425,7 +457,6 @@ async def main(page: ft.Page) -> None:
             tf_tank_min.value = str(limits["tankMinPercent"])
             tf_log_min.value = str(limits["logIntervalMin"])
 
-        export_btn.url = f"{API_BASE_URL}/api/export.csv?token={session['token']}"
         export_btn.disabled = len(history) == 0
         chart_holder.content = _build_chart(history, chart_type)
         page.update()
@@ -434,10 +465,15 @@ async def main(page: ft.Page) -> None:
         if not session["token"]:
             return
         try:
+            await ensure_fresh_token()
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.get(f"{API_BASE_URL}/api/state", headers=auth_headers())
+                if resp.status_code == 401 and await ensure_fresh_token(force=True):
+                    resp = await client.get(f"{API_BASE_URL}/api/state", headers=auth_headers())
             if resp.status_code == 401:
                 session["token"] = None
+                session["refresh_token"] = None
+                session["expires_at"] = 0.0
                 auth_error.value = "Session expired. Please sign in again."
                 show_view()
                 return
@@ -461,6 +497,8 @@ async def main(page: ft.Page) -> None:
             if resp.status_code == 200:
                 data = resp.json()
                 session["token"] = data["idToken"]
+                session["refresh_token"] = data.get("refreshToken")
+                session["expires_at"] = time.time() + int(data.get("expiresIn", 3600))
                 session["email"] = data["email"]
                 tf_password.value = ""
                 show_view()
@@ -487,17 +525,28 @@ async def main(page: ft.Page) -> None:
 
     def handle_logout(_e) -> None:
         session["token"] = None
+        session["refresh_token"] = None
+        session["expires_at"] = 0.0
         session["email"] = None
         show_view()
 
     async def set_control(mode: str, manual_on: bool) -> None:
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            await client.put(
-                f"{API_BASE_URL}/api/control",
-                headers=auth_headers(),
-                json={"mode": mode, "manualOn": manual_on},
-            )
-        await fetch_state()
+        try:
+            await ensure_fresh_token()
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.put(
+                    f"{API_BASE_URL}/api/control",
+                    headers=auth_headers(),
+                    json={"mode": mode, "manualOn": manual_on},
+                )
+            if not resp.is_success:
+                subtitle_txt.value = f"Pump control error: {resp.json().get('detail', resp.text)}"
+                page.update()
+                return
+            await fetch_state()
+        except Exception as exc:
+            subtitle_txt.value = f"Pump control failed: {exc}"
+            page.update()
 
     async def save_limits(_e) -> None:
         nonlocal limits_dirty
@@ -515,15 +564,21 @@ async def main(page: ft.Page) -> None:
             page.update()
             return
 
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            resp = await client.put(f"{API_BASE_URL}/api/limits", headers=auth_headers(), json=payload)
-        if resp.status_code == 200:
-            limits_dirty = False
-            limits_status.value = "Limits saved successfully."
-            limits_status.color = "#047857"
-            await fetch_state()
-        else:
-            limits_status.value = resp.json().get("detail", "Validation failed.")
+        try:
+            await ensure_fresh_token()
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.put(f"{API_BASE_URL}/api/limits", headers=auth_headers(), json=payload)
+            if resp.status_code == 200:
+                limits_dirty = False
+                limits_status.value = "Limits saved successfully."
+                limits_status.color = "#047857"
+                await fetch_state()
+            else:
+                limits_status.value = resp.json().get("detail", "Validation failed.")
+                limits_status.color = "#dc2626"
+                page.update()
+        except Exception as exc:
+            limits_status.value = f"Save failed: {exc}"
             limits_status.color = "#dc2626"
             page.update()
 
@@ -536,9 +591,33 @@ async def main(page: ft.Page) -> None:
             "soilMoisture": round(random.uniform(25.0, 78.0), 0),
             "tankPercent": round(random.uniform(12.0, 95.0), 0),
         }
-        async with httpx.AsyncClient(timeout=8.0) as client:
-            await client.post(f"{API_BASE_URL}/api/telemetry", headers=auth_headers(), json=sample)
-        await fetch_state()
+        try:
+            await ensure_fresh_token()
+            async with httpx.AsyncClient(timeout=8.0) as client:
+                resp = await client.post(f"{API_BASE_URL}/api/telemetry", headers=auth_headers(), json=sample)
+            if not resp.is_success:
+                subtitle_txt.value = f"Simulate error: {resp.json().get('detail', resp.text)}"
+                page.update()
+                return
+            await fetch_state()
+        except Exception as exc:
+            subtitle_txt.value = f"Simulate failed: {exc}"
+            page.update()
+
+    async def export_csv(_e) -> None:
+        try:
+            await ensure_fresh_token()
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                resp = await client.get(f"{API_BASE_URL}/api/export.csv", headers=auth_headers())
+            if resp.status_code == 200:
+                out_path = Path(__file__).resolve().parent / "microclimate-history.csv"
+                out_path.write_text(resp.text, encoding="utf-8")
+                subtitle_txt.value = f"Exported {out_path.name}"
+            else:
+                subtitle_txt.value = f"Export failed ({resp.status_code})"
+        except Exception as exc:
+            subtitle_txt.value = f"Export failed: {exc}"
+        page.update()
 
     async def run_predict(_e) -> None:
         ai_btn.disabled = True
@@ -581,6 +660,7 @@ async def main(page: ft.Page) -> None:
     pump_toggle_btn.on_click = lambda _e: page.run_task(set_control, "manual", not bool(state_cache.get("control", {}).get("manualOn")))
     line_tab_btn.on_click = set_chart_type("line")
     bar_tab_btn.on_click = set_chart_type("bar")
+    export_btn.on_click = lambda _e: page.run_task(export_csv, _e)
     ai_btn.on_click = lambda _e: page.run_task(run_predict, _e)
 
     auth_card = ft.Container(
@@ -667,7 +747,7 @@ async def main(page: ft.Page) -> None:
                     _stat_card(ft.Icons.THERMOSTAT, "#e11d48", "Temperature", val_temp),
                     _stat_card(ft.Icons.WATER_DROP, "#0284c7", "Humidity", val_hum),
                     _stat_card(ft.Icons.AIR, "#6366f1", "Pressure", val_pres),
-                    _stat_card(ft.Icons.WB_SUNNY, "#d97706", "Light", val_light),
+                    _stat_card(ft.Icons.WB_SUNNY, "#d97706", "UV (mV)", val_light),
                     _stat_card(ft.Icons.GRASS, "#059669", "Soil Moisture", val_soil),
                     _stat_card(ft.Icons.WAVES, "#0891b2", "Water Tank", val_tank),
                 ],

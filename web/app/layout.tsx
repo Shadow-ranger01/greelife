@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "IoT Micro-Climate & Precision Agriculture",
-  description: "ESP32 + Firebase RTDB Smart Monitoring & Irrigation Dashboard",
+  description: "ESP32 + Cloud Firestore Smart Monitoring & Irrigation Dashboard",
 };
 
 export default function RootLayout({

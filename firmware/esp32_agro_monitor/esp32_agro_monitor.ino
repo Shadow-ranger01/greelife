@@ -12,16 +12,11 @@
 #include <Adafruit_BMP280.h>
 #include <Firebase_ESP_Client.h>
 #include "addons/TokenHelper.h"
+#include "secrets.h"
 
-// ---------------- USER CONFIG ----------------
-#define WIFI_SSID             "YOUR_WIFI_SSID"
-#define WIFI_PASSWORD         "YOUR_WIFI_PASSWORD"
-
-#define API_KEY               "YOUR_FIREBASE_WEB_API_KEY"
+// ---------------- FIREBASE PROJECT ----------------
 #define FIREBASE_PROJECT_ID   "green-life-1436d"
 #define FIRESTORE_DATABASE_ID "greenlife-db"
-#define DEVICE_EMAIL          "esp32@greenlife.local"
-#define DEVICE_PASSWORD       "YOUR_DEVICE_PASSWORD"
 
 // ---------------- PIN MAPPING ----------------
 #define PIN_DHT         4
@@ -286,6 +281,20 @@ void pushHistoryToFirestore() {
   }
 }
 
+void initCloud() {
+  if (fbReady || WiFi.status() != WL_CONNECTED) return;
+  Serial.print("WiFi   : CONNECTED, IP = ");
+  Serial.println(WiFi.localIP());
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  fbConfig.api_key = API_KEY;
+  auth.user.email = DEVICE_EMAIL;
+  auth.user.password = DEVICE_PASSWORD;
+  fbConfig.token_status_callback = tokenStatusCallback;
+  Firebase.begin(&fbConfig, &auth);
+  Firebase.reconnectWiFi(true);
+  fbReady = true;
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_TRIG, OUTPUT);
@@ -302,6 +311,7 @@ void setup() {
   Serial.println("\n=== BOOT HARDWARE CHECK ===");
   Serial.printf("BMP280 : %s\n", bmpOk ? "CONNECTED" : "NOT FOUND (0x76/0x77)");
 
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
   Serial.print("WiFi   : Connecting");
   unsigned long t0 = millis();
@@ -312,18 +322,9 @@ void setup() {
   Serial.println();
 
   if (WiFi.status() == WL_CONNECTED) {
-    Serial.print("WiFi   : CONNECTED, IP = ");
-    Serial.println(WiFi.localIP());
-    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-    fbConfig.api_key = API_KEY;
-    auth.user.email = DEVICE_EMAIL;
-    auth.user.password = DEVICE_PASSWORD;
-    fbConfig.token_status_callback = tokenStatusCallback;
-    Firebase.begin(&fbConfig, &auth);
-    Firebase.reconnectWiFi(true);
-    fbReady = true;
+    initCloud();
   } else {
-    Serial.println("WiFi   : FAILED / OFFLINE (running local mode)");
+    Serial.println("WiFi   : FAILED / OFFLINE (running local mode, will auto-connect)");
   }
 }
 
@@ -335,12 +336,8 @@ void loop() {
     readSensorsAndAct();
   }
 
-  if (now - lastLatestPushMs >= 5000) {
-    lastLatestPushMs = now;
-    printSerialReport();
-    if (fbReady && WiFi.status() == WL_CONNECTED) {
-      pushLatestToFirestore();
-    }
+  if (!fbReady && WiFi.status() == WL_CONNECTED) {
+    initCloud();
   }
 
   if (fbReady && WiFi.status() == WL_CONNECTED) {
@@ -348,11 +345,22 @@ void loop() {
       lastSyncDownMs = now;
       syncFromFirestore();
     }
+    bool timeSynced = (time(nullptr) >= 1700000000);
+    if (now - lastLatestPushMs >= 5000) {
+      lastLatestPushMs = now;
+      printSerialReport();
+      if (timeSynced) {
+        pushLatestToFirestore();
+      }
+    }
     unsigned long intervalMs = (unsigned long)limits.logIntervalMin * 60000UL;
-    if ((!firstHistorySent && time(nullptr) >= 1700000000) || (now - lastHistoryMs >= intervalMs)) {
+    if (timeSynced && (!firstHistorySent || (now - lastHistoryMs >= intervalMs))) {
       firstHistorySent = true;
       lastHistoryMs = now;
       pushHistoryToFirestore();
     }
+  } else if (now - lastLatestPushMs >= 5000) {
+    lastLatestPushMs = now;
+    printSerialReport();
   }
 }

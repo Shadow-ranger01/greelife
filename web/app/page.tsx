@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -76,6 +76,8 @@ export default function DashboardPage() {
 
   const [chartType, setChartType] = useState<"line" | "bar">("line");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [controlError, setControlError] = useState<string | null>(null);
+  const limitsDirtyRef = useRef(false);
   const [aiInsight, setAiInsight] = useState<string | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
 
@@ -113,7 +115,9 @@ export default function DashboardPage() {
       if (snap.exists()) {
         const merged = { ...DEFAULT_LIMITS, ...snap.data() } as SystemLimits;
         setLimits(merged);
-        setLimitDraft(merged);
+        if (!limitsDirtyRef.current) {
+          setLimitDraft(merged);
+        }
       }
     });
 
@@ -186,13 +190,22 @@ export default function DashboardPage() {
     }
   }
 
+  function setDraftField<K extends keyof SystemLimits>(key: K, val: SystemLimits[K]) {
+    limitsDirtyRef.current = true;
+    setLimitDraft((prev) => ({ ...prev, [key]: val }));
+  }
+
   async function updateControl(next: PumpControl) {
     if (!db) return;
-    setSaveMessage(null);
-    await setDoc(doc(db, "control", "pump"), {
-      mode: next.mode,
-      manualOn: Boolean(next.manualOn),
-    });
+    setControlError(null);
+    try {
+      await setDoc(doc(db, "control", "pump"), {
+        mode: next.mode,
+        manualOn: Boolean(next.manualOn),
+      });
+    } catch (err) {
+      setControlError(err instanceof Error ? err.message : "Failed to update pump control.");
+    }
   }
 
   async function handleSaveLimits(e: FormEvent) {
@@ -203,14 +216,19 @@ export default function DashboardPage() {
       setSaveMessage(err);
       return;
     }
-    await setDoc(doc(db, "config", "limits"), {
-      soilMin: limitDraft.soilMin,
-      soilMax: limitDraft.soilMax,
-      tempMax: limitDraft.tempMax,
-      tankMinPercent: limitDraft.tankMinPercent,
-      logIntervalMin: limitDraft.logIntervalMin,
-    });
-    setSaveMessage("Limits saved successfully.");
+    try {
+      await setDoc(doc(db, "config", "limits"), {
+        soilMin: limitDraft.soilMin,
+        soilMax: limitDraft.soilMax,
+        tempMax: limitDraft.tempMax,
+        tankMinPercent: limitDraft.tankMinPercent,
+        logIntervalMin: limitDraft.logIntervalMin,
+      });
+      limitsDirtyRef.current = false;
+      setSaveMessage("Limits saved successfully.");
+    } catch (err) {
+      setSaveMessage(err instanceof Error ? err.message : "Failed to save limits.");
+    }
   }
 
   function handleExportCsv() {
@@ -419,7 +437,7 @@ export default function DashboardPage() {
         <StatCard icon={<Thermometer className="h-4 w-4 text-rose-500" />} label="Temperature" value={latest ? `${latest.temp.toFixed(1)} °C` : "--"} />
         <StatCard icon={<Droplets className="h-4 w-4 text-sky-500" />} label="Humidity" value={latest ? `${latest.humidity.toFixed(0)} %` : "--"} />
         <StatCard icon={<Wind className="h-4 w-4 text-indigo-500" />} label="Pressure" value={latest ? `${latest.pressure.toFixed(0)} hPa` : "--"} />
-        <StatCard icon={<Sun className="h-4 w-4 text-amber-500" />} label="Light" value={latest ? `${latest.light.toFixed(0)} lx` : "--"} />
+        <StatCard icon={<Sun className="h-4 w-4 text-amber-500" />} label="UV (mV)" value={latest ? `${latest.light.toFixed(0)} mV` : "--"} />
         <StatCard icon={<Gauge className="h-4 w-4 text-emerald-600" />} label="Soil Moisture" value={latest ? `${latest.soilMoisture.toFixed(0)} %` : "--"} />
         <StatCard icon={<Waves className="h-4 w-4 text-cyan-600" />} label="Water Tank" value={latest ? `${latest.tankPercent.toFixed(0)} %` : "--"} />
       </section>
@@ -477,16 +495,21 @@ export default function DashboardPage() {
               {control.manualOn ? "Turn OFF" : "Turn ON"}
             </button>
           </div>
+          {controlError && (
+            <p role="alert" className="text-xs text-red-600">
+              {controlError}
+            </p>
+          )}
         </div>
 
         <form onSubmit={handleSaveLimits} className="rounded-2xl border bg-white p-5 shadow-sm space-y-4">
           <h2 className="font-semibold text-slate-900">Min / Max Threshold Limits</h2>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 text-sm">
-            <LimitInput label="Soil Min (%)" value={limitDraft.soilMin} onChange={(v) => setLimitDraft({ ...limitDraft, soilMin: v })} />
-            <LimitInput label="Soil Max (%)" value={limitDraft.soilMax} onChange={(v) => setLimitDraft({ ...limitDraft, soilMax: v })} />
-            <LimitInput label="Temp Max (°C)" value={limitDraft.tempMax} onChange={(v) => setLimitDraft({ ...limitDraft, tempMax: v })} />
-            <LimitInput label="Tank Min (%)" value={limitDraft.tankMinPercent} onChange={(v) => setLimitDraft({ ...limitDraft, tankMinPercent: v })} />
-            <LimitInput label="Log Interval (m)" value={limitDraft.logIntervalMin} onChange={(v) => setLimitDraft({ ...limitDraft, logIntervalMin: v })} />
+            <LimitInput label="Soil Min (%)" value={limitDraft.soilMin} onChange={(v) => setDraftField("soilMin", v)} />
+            <LimitInput label="Soil Max (%)" value={limitDraft.soilMax} onChange={(v) => setDraftField("soilMax", v)} />
+            <LimitInput label="Temp Max (°C)" value={limitDraft.tempMax} onChange={(v) => setDraftField("tempMax", v)} />
+            <LimitInput label="Tank Min (%)" value={limitDraft.tankMinPercent} onChange={(v) => setDraftField("tankMinPercent", v)} />
+            <LimitInput label="Log Interval (m)" value={limitDraft.logIntervalMin} onChange={(v) => setDraftField("logIntervalMin", v)} />
           </div>
           <div className="flex items-center justify-between">
             <span role="status" aria-live="polite" className="text-xs text-slate-600">

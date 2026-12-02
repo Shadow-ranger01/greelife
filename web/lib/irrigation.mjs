@@ -64,7 +64,7 @@ export function toCsv(rows) {
     "temp_c",
     "humidity_pct",
     "pressure_hpa",
-    "light_lux",
+    "uv_mv",
     "soil_moisture_pct",
     "tank_pct",
   ];
