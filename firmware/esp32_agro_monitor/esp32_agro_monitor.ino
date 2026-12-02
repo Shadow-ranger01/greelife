@@ -59,11 +59,11 @@ String pumpMode = "auto";
 bool manualOn = false;
 bool pumpOn = false;
 
-float lastTemp = 28.0, lastHum = 65.0, lastPres = 1010.0, lastLight = 0.0;
-int lastSoil = 50, lastTank = 50;
+float lastTemp = 0.0f, lastHum = 0.0f, lastPres = 300.0f, lastLight = 0.0f;
+int lastSoil = 0, lastTank = 0;
 int lastSoilRaw = 0, lastUvRaw = 0;
-float lastTankCm = 0.0;
-bool dhtOk = false, usOk = false;
+float lastTankCm = 0.0f;
+bool dhtOk = false, usOk = false, hasValidRead = false;
 
 unsigned long lastSensorMs = 0;
 unsigned long lastLatestPushMs = 0;
@@ -72,6 +72,8 @@ unsigned long lastHistoryMs = 0;
 bool firstHistorySent = false;
 bool fbReady = false;
 bool bmpOk = false;
+bool buzzerOn = false;
+String lastPushStatus = "WAIT";
 
 void setRelay(bool on) {
   pumpOn = on;
@@ -162,6 +164,9 @@ void readSensorsAndAct() {
 
   lastSoil = readSoilPercent();
   lastTank = readTankPercent();
+  if (dhtOk || bmpOk || usOk || (lastSoilRaw > 0 && lastSoilRaw < 4095)) {
+    hasValidRead = true;
+  }
 
   bool dryTank = (lastTank < limits.tankMinPercent);
   bool highTemp = (lastTemp > limits.tempMax);
@@ -175,26 +180,40 @@ void readSensorsAndAct() {
     else if (lastSoil >= limits.soilMax) setRelay(false);
   }
 
-  digitalWrite(PIN_BUZZER, (dryTank || highTemp) ? HIGH : LOW);
+  buzzerOn = (dryTank || highTemp);
+  digitalWrite(PIN_BUZZER, buzzerOn ? HIGH : LOW);
 }
 
 void printSerialReport() {
+  bool wifiOk = (WiFi.status() == WL_CONNECTED);
+  bool ntpOk = (time(nullptr) >= 1700000000);
+  bool dryTank = (lastTank < limits.tankMinPercent);
   Serial.println("---------- SYSTEM STATUS ----------");
-  Serial.printf("WiFi     : %s", WiFi.status() == WL_CONNECTED ? "CONNECTED" : "DISCONNECTED");
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf(" (IP: %s | RSSI: %d dBm)", WiFi.localIP().toString().c_str(), WiFi.RSSI());
+  Serial.printf("WiFi     : %s", wifiOk ? "CONNECTED" : "DISCONNECTED");
+  if (wifiOk) {
+    Serial.printf(" (SSID: %s | IP: %s | RSSI: %d dBm)",
+                  WIFI_SSID, WiFi.localIP().toString().c_str(), WiFi.RSSI());
   }
-  Serial.printf(" | Firebase: %s\n", (fbReady && Firebase.ready()) ? "READY" : "NOT READY");
+  Serial.printf("\nCloud    : Firebase=%s | NTP=%s | Push=%s\n",
+                (fbReady && Firebase.ready()) ? "READY" : "NOT READY",
+                ntpOk ? "SYNCED" : "WAITING",
+                lastPushStatus.c_str());
   Serial.printf("DHT11    : [%s] Temp: %.1f C | Humidity: %.0f %%\n",
                 dhtOk ? "OK" : "NOT CONNECTED", lastTemp, lastHum);
   Serial.printf("BMP280   : [%s] Pressure: %.1f hPa\n",
                 bmpOk ? "OK" : "NOT CONNECTED", lastPres);
-  Serial.printf("HW-837   : [ADC] UV: %.0f mV (raw: %d)\n", lastLight, lastUvRaw);
+  Serial.printf("HW-837   : [%s] UV: %.0f mV (raw: %d)\n",
+                (lastUvRaw < 4095) ? "OK" : "CHECK WIRING", lastLight, lastUvRaw);
   Serial.printf("Soil     : [%s] Moisture: %d %% (raw: %d)\n",
                 (lastSoilRaw > 0 && lastSoilRaw < 4095) ? "OK" : "CHECK WIRING", lastSoil, lastSoilRaw);
   Serial.printf("HC-SR04  : [%s] Tank: %d %% (dist: %.1f cm)\n",
                 usOk ? "OK" : "NO ECHO", lastTank, lastTankCm);
-  Serial.printf("Pump     : %s (Mode: %s)\n", pumpOn ? "ON" : "OFF", pumpMode.c_str());
+  Serial.printf("Actuator : Pump=%s (%s) | Buzzer=%s | DryLock=%s\n",
+                pumpOn ? "ON" : "OFF", pumpMode.c_str(),
+                buzzerOn ? "ON" : "OFF", dryTank ? "YES" : "NO");
+  Serial.printf("Limits   : Soil %d-%d%% | TempMax %.1fC | TankMin %d%% | Log %dm\n",
+                limits.soilMin, limits.soilMax, limits.tempMax,
+                limits.tankMinPercent, limits.logIntervalMin);
 }
 
 void syncFromFirestore() {
@@ -226,6 +245,8 @@ void syncFromFirestore() {
       changed = true;
     }
     if (changed) saveLimitsLocally();
+  } else if (fbdo.httpCode() != 404) {
+    Serial.printf("[Firestore] config/limits error (%d): %s\n", fbdo.httpCode(), fbdo.errorReason().c_str());
   }
 
   if (Firebase.Firestore.getDocument(&fbdo, FIREBASE_PROJECT_ID, FIRESTORE_DATABASE_ID, "control/pump")) {
@@ -234,6 +255,8 @@ void syncFromFirestore() {
     FirebaseJsonData d;
     if (json.get(d, "fields/mode/stringValue") && d.success) pumpMode = d.stringValue;
     if (json.get(d, "fields/manualOn/booleanValue") && d.success) manualOn = d.boolValue;
+  } else if (fbdo.httpCode() != 404) {
+    Serial.printf("[Firestore] control/pump error (%d): %s\n", fbdo.httpCode(), fbdo.errorReason().c_str());
   }
 }
 
@@ -249,13 +272,16 @@ void pushLatestToFirestore() {
   content.set("fields/pumpOn/booleanValue", pumpOn);
   content.set("fields/updatedAt/integerValue", String((unsigned long long)getEpochMs()));
 
-  if (!Firebase.Firestore.patchDocument(
+  if (Firebase.Firestore.patchDocument(
         &fbdo,
         FIREBASE_PROJECT_ID,
         FIRESTORE_DATABASE_ID,
         "telemetry/latest",
         content.raw(),
         "temp,humidity,pressure,light,soilMoisture,tankPercent,pumpOn,updatedAt")) {
+    lastPushStatus = "OK";
+  } else {
+    lastPushStatus = "ERR: " + fbdo.errorReason();
     Serial.printf("[Firestore] telemetry/latest error: %s\n", fbdo.errorReason().c_str());
   }
 }
@@ -309,11 +335,22 @@ void setup() {
   dht.begin();
   bmpOk = bmp.begin(0x76) || bmp.begin(0x77);
   Serial.println("\n=== BOOT HARDWARE CHECK ===");
+  Serial.print("I2C    : ");
+  int i2cCount = 0;
+  for (uint8_t addr = 1; addr < 127; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      Serial.printf("0x%02X ", addr);
+      i2cCount++;
+    }
+  }
+  if (i2cCount == 0) Serial.print("NONE FOUND");
+  Serial.println();
   Serial.printf("BMP280 : %s\n", bmpOk ? "CONNECTED" : "NOT FOUND (0x76/0x77)");
 
   WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  Serial.print("WiFi   : Connecting");
+  Serial.printf("WiFi   : Connecting to \"%s\"", WIFI_SSID);
   unsigned long t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) {
     delay(300);
@@ -349,12 +386,12 @@ void loop() {
     if (now - lastLatestPushMs >= 5000) {
       lastLatestPushMs = now;
       printSerialReport();
-      if (timeSynced) {
+      if (timeSynced && hasValidRead) {
         pushLatestToFirestore();
       }
     }
     unsigned long intervalMs = (unsigned long)limits.logIntervalMin * 60000UL;
-    if (timeSynced && (!firstHistorySent || (now - lastHistoryMs >= intervalMs))) {
+    if (timeSynced && hasValidRead && (!firstHistorySent || (now - lastHistoryMs >= intervalMs))) {
       firstHistorySent = true;
       lastHistoryMs = now;
       pushHistoryToFirestore();

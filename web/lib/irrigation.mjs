@@ -58,6 +58,10 @@ export function validateLimits(limits) {
   return null;
 }
 
+export function isEspConnected(updatedAt, now = Date.now(), maxAgeMs = 20000) {
+  return typeof updatedAt === "number" && updatedAt > 0 && now - updatedAt <= maxAgeMs;
+}
+
 export function toCsv(rows) {
   const headers = [
     "timestamp_iso",

@@ -48,7 +48,7 @@ import {
   Wind,
 } from "lucide-react";
 import { auth, db, googleProvider, isFirebaseConfigured } from "@/lib/firebase";
-import { computePumpDecision, toCsv, validateLimits } from "@/lib/irrigation.mjs";
+import { computePumpDecision, isEspConnected, toCsv, validateLimits } from "@/lib/irrigation.mjs";
 import {
   DEFAULT_CONTROL,
   DEFAULT_LIMITS,
@@ -69,6 +69,7 @@ export default function DashboardPage() {
   const [authPending, setAuthPending] = useState(false);
 
   const [latest, setLatest] = useState<SensorReading | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [history, setHistory] = useState<HistoryPoint[]>([]);
   const [limits, setLimits] = useState<SystemLimits>(DEFAULT_LIMITS);
   const [limitDraft, setLimitDraft] = useState<SystemLimits>(DEFAULT_LIMITS);
@@ -96,8 +97,13 @@ export default function DashboardPage() {
     if (!db || !user) return;
 
     const unsubLatest = onSnapshot(doc(db, "telemetry", "latest"), (snap) => {
-      if (snap.exists()) setLatest(snap.data() as SensorReading);
+      if (snap.exists()) {
+        setLatest(snap.data() as SensorReading);
+        setNow(Date.now());
+      }
     });
+
+    const ticker = setInterval(() => setNow(Date.now()), 5000);
 
     const historyQuery = query(
       collection(db, "history"),
@@ -128,6 +134,7 @@ export default function DashboardPage() {
     });
 
     return () => {
+      clearInterval(ticker);
       unsubLatest();
       unsubHistory();
       unsubLimits();
@@ -147,15 +154,17 @@ export default function DashboardPage() {
     [history]
   );
 
-  const dryTank = latest ? latest.tankPercent < limits.tankMinPercent : false;
-  const highTemp = latest ? latest.temp > limits.tempMax : false;
-  const expectedDecision = latest
+  const espConnected = isEspConnected(latest?.updatedAt, now);
+  const live = espConnected ? latest : null;
+  const dryTank = live ? live.tankPercent < limits.tankMinPercent : false;
+  const highTemp = live ? live.temp > limits.tempMax : false;
+  const expectedDecision = live
     ? computePumpDecision(
-        latest.soilMoisture,
-        latest.tankPercent,
+        live.soilMoisture,
+        live.tankPercent,
         limits,
         control,
-        latest.pumpOn
+        live.pumpOn
       )
     : null;
 
@@ -395,20 +404,31 @@ export default function DashboardPage() {
           </h1>
           <p className="text-xs text-slate-500">
             {user.email ?? user.displayName} •{" "}
-            {latest?.updatedAt
-              ? `Last updated: ${new Date(latest.updatedAt).toLocaleString()}`
-              : "Waiting for ESP32 data..."}
+            {espConnected && latest
+              ? `Last updated: ${new Date(latest.updatedAt).toLocaleString()} (Live)`
+              : latest?.updatedAt
+                ? `ESP32 offline — last seen ${new Date(latest.updatedAt).toLocaleString()}`
+                : "Waiting for ESP32 data..."}
           </p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <span
             className={`rounded-full px-3 py-1 text-xs font-semibold ${
-              latest?.pumpOn
+              espConnected
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-rose-100 text-rose-800"
+            }`}
+          >
+            ESP32: {espConnected ? "CONNECTED" : "OFFLINE"}
+          </span>
+          <span
+            className={`rounded-full px-3 py-1 text-xs font-semibold ${
+              live?.pumpOn
                 ? "bg-emerald-100 text-emerald-800"
                 : "bg-slate-100 text-slate-700"
             }`}
           >
-            Pump: {latest?.pumpOn ? "ON" : "OFF"} ({control.mode.toUpperCase()})
+            Pump: {live ? (live.pumpOn ? "ON" : "OFF") : "--"} ({control.mode.toUpperCase()})
           </span>
           <button
             type="button"
@@ -419,6 +439,18 @@ export default function DashboardPage() {
           </button>
         </div>
       </header>
+
+      {!espConnected && (
+        <div
+          role="status"
+          className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>
+            ESP32 is offline or not sending live data (no update in the last 20s). Live cards stay hidden until real ESP32 data arrives.
+          </span>
+        </div>
+      )}
 
       {(dryTank || highTemp) && (
         <div
@@ -434,12 +466,12 @@ export default function DashboardPage() {
       )}
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <StatCard icon={<Thermometer className="h-4 w-4 text-rose-500" />} label="Temperature" value={latest ? `${latest.temp.toFixed(1)} °C` : "--"} />
-        <StatCard icon={<Droplets className="h-4 w-4 text-sky-500" />} label="Humidity" value={latest ? `${latest.humidity.toFixed(0)} %` : "--"} />
-        <StatCard icon={<Wind className="h-4 w-4 text-indigo-500" />} label="Pressure" value={latest ? `${latest.pressure.toFixed(0)} hPa` : "--"} />
-        <StatCard icon={<Sun className="h-4 w-4 text-amber-500" />} label="UV (mV)" value={latest ? `${latest.light.toFixed(0)} mV` : "--"} />
-        <StatCard icon={<Gauge className="h-4 w-4 text-emerald-600" />} label="Soil Moisture" value={latest ? `${latest.soilMoisture.toFixed(0)} %` : "--"} />
-        <StatCard icon={<Waves className="h-4 w-4 text-cyan-600" />} label="Water Tank" value={latest ? `${latest.tankPercent.toFixed(0)} %` : "--"} />
+        <StatCard icon={<Thermometer className="h-4 w-4 text-rose-500" />} label="Temperature" value={live ? `${live.temp.toFixed(1)} °C` : "--"} />
+        <StatCard icon={<Droplets className="h-4 w-4 text-sky-500" />} label="Humidity" value={live ? `${live.humidity.toFixed(0)} %` : "--"} />
+        <StatCard icon={<Wind className="h-4 w-4 text-indigo-500" />} label="Pressure" value={live ? `${live.pressure.toFixed(0)} hPa` : "--"} />
+        <StatCard icon={<Sun className="h-4 w-4 text-amber-500" />} label="UV (mV)" value={live ? `${live.light.toFixed(0)} mV` : "--"} />
+        <StatCard icon={<Gauge className="h-4 w-4 text-emerald-600" />} label="Soil Moisture" value={live ? `${live.soilMoisture.toFixed(0)} %` : "--"} />
+        <StatCard icon={<Waves className="h-4 w-4 text-cyan-600" />} label="Water Tank" value={live ? `${live.tankPercent.toFixed(0)} %` : "--"} />
       </section>
 
       <section className="grid gap-6 lg:grid-cols-2">
