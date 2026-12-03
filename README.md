@@ -4,8 +4,7 @@
 
 ## 1. Hardware Components & Connection Diagram (ESP32)
 
-(<img width="1280" height="780" alt="wiring-diagram" src="https://github.com/user-attachments/assets/baf5769a-c0a7-4e6c-81cb-974f7bced887" />
-)
+<img width="1280" height="780" alt="wiring-diagram" src="https://github.com/user-attachments/assets/baf5769a-c0a7-4e6c-81cb-974f7bced887" />
 
 ### Quick Breadboard Wiring Checklist
 1. **Power Rails (`Breadboard` + `USB Cable`):** Plug the `ESP32` into the breadboard and connect `ESP32 3V3` → `+3.3V` rail, `ESP32 5V/VIN` → `+5V` rail, and `ESP32 GND` → `Common GND` rail.
