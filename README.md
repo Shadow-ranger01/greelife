@@ -4,7 +4,6 @@
 
 ## 1. Hardware Components & Connection Diagram (ESP32)
 
-![ESP32 Hardware Connection Diagram]<
 (<img width="1280" height="780" alt="wiring-diagram" src="https://github.com/user-attachments/assets/baf5769a-c0a7-4e6c-81cb-974f7bced887" />
 )
 
