@@ -113,7 +113,10 @@ export default function DashboardPage() {
     const unsubHistory = onSnapshot(historyQuery, (snap) => {
       const rows = snap.docs
         .map((d) => ({ id: d.id, ...(d.data() as Omit<HistoryPoint, "id">) }))
-        .sort((a, b) => a.ts - b.ts);
+        // Sort ascending by timestamp so the historical trends graph follows
+        // chronological time order. Coerce to numbers so non-numeric ts values
+        // (e.g. strings from older records) cannot produce NaN and scramble the order.
+        .sort((a, b) => Number(a.ts ?? 0) - Number(b.ts ?? 0));
       setHistory(rows);
     });
 
